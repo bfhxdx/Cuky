@@ -1,0 +1,22 @@
+{
+  "serverPort": 3000,
+  "outlookDomains": [
+    "*.outlook.com",
+    "*.live.com",
+    "*.microsoftonline.com",
+    "*.windows.net"
+  ],
+  "cookieNamesToCapture": [
+    "msoauthtoken",
+    "esct", 
+    "X-MS-Exchange-AntiSpam-MessageID",
+    "AADSMCookie",
+    "_pk_sid",
+    "MUID"
+  ],
+  "oauthTokenPatterns": {
+    "bearerPattern": "\"Bearer\\s+([^\"\\r\\n]+)\"",
+    "tokenTypePattern": "token_type:\\s*([A-Za-z0-9_-]+)"
+  },
+  "logLevel": "info"
+}

